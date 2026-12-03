@@ -1,293 +1,61 @@
-
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import AuthShell, { PasswordField } from "../components/AuthShell";
 import api from "../services/api";
+import { saveSession } from "../services/session";
 
-function Login() {
+export default function Login() {
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const [status, setStatus] = useState({ loading: false, error: "" });
+  const pending = useRef(false);
+  const intent = state?.rentalIntent;
 
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  // =========================
-  // LOGIN
-  // =========================
-  const handleLogin = async (e) => {
-    e.preventDefault();
-
-    setLoading(true);
-    setError("");
-
-    try {
-      // Backend OAuth2PasswordRequestForm
-      // JSON illa, form data anuppanum
-      const formData = new URLSearchParams();
-
-      // OAuth2PasswordRequestForm email-ai "username" field-la expect pannum
-      formData.append("username", email);
-      formData.append("password", password);
-
-      const response = await api.post("/auth/login", formData, {
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-      });
-
-      // Backend return panna access token
-      const token = response.data.access_token;
-
-      // Token save pannrom
-      localStorage.setItem("token", token);
-
-      // Current user details get pannrom
-      const userResponse = await api.get("/users/me");
-
-      const user = userResponse.data;
-
-      // User information save pannrom
-      localStorage.setItem("role", user.role);
-      localStorage.setItem("userName", user.full_name);
-
-      // Role based navigation
-      if (user.role === "admin") {
-        navigate("/admin");
-      } else {
-        navigate("/home");
-      }
-
-    } catch (error) {
-      setError(
-        error.response?.data?.detail ||
-          "Unable to sign in. Please check your details."
-      );
-    } finally {
-      setLoading(false);
+  async function signIn(event) {
+    event.preventDefault();
+    if (pending.current) return;
+    const invalid = event.currentTarget.querySelector(":invalid");
+    if (invalid) {
+      setStatus({ loading: false, error: invalid.validationMessage });
+      invalid.focus();
+      return;
     }
-  };
+    pending.current = true;
+    setStatus({ loading: true, error: "" });
+    const fields = new FormData(event.currentTarget);
+    try {
+      const { data } = await api.post("/auth/login", new URLSearchParams({
+        username: fields.get("email"), password: fields.get("password"),
+      }));
+      const { data: profile } = await api.get("/users/me", {
+        headers: { Authorization: `Bearer ${data.access_token}` }, sessionBootstrap: true,
+      });
+      saveSession(data.access_token, profile);
+      if (profile.role === "customer" && /^[1-9]\d*$/.test(String(intent?.vehicleId))) {
+        navigate(`/vehicles/${intent.vehicleId}`, {
+          replace: true, state: { start_date: intent.start_date, end_date: intent.end_date },
+        });
+      } else {
+        navigate(profile.role === "admin" ? "/admin" : "/home", { replace: true });
+      }
+    } catch (error) {
+      const detail = error.response?.data?.detail;
+      setStatus({ loading: false, error: typeof detail === "string" ? detail : "Unable to sign in. Try again." });
+    } finally {
+      pending.current = false;
+    }
+  }
 
-  return (
-    <div className="auth-page login-page">
-
-      {/* =========================
-          LEFT BRAND PANEL
-      ========================= */}
-      <div className="auth-brand-panel login-brand-panel">
-
-        <Link to="/" className="auth-brand">
-          <span className="brand-mark">D</span>
-
-          <span className="brand-name">
-            Drive<span>Ease</span>
-          </span>
-        </Link>
-
-        <div className="brand-message">
-
-          <span className="eyebrow">
-            WELCOME BACK
-          </span>
-
-          <h1>
-            Your next journey
-            <br />
-            starts <span>here.</span>
-          </h1>
-
-          <p>
-            Sign in to manage your bookings, explore available
-            vehicles and keep everything about your rental journey
-            in one place.
-          </p>
-
-          <div className="login-highlights">
-
-            <div>
-              <strong>01</strong>
-              <span>Browse vehicles</span>
-            </div>
-
-            <div>
-              <strong>02</strong>
-              <span>Choose your dates</span>
-            </div>
-
-            <div>
-              <strong>03</strong>
-              <span>Manage your booking</span>
-            </div>
-
-          </div>
-        </div>
-
-        <p className="auth-footer-text">
-          Vehicle Rental Management System
-        </p>
-
-      </div>
-
-
-      {/* =========================
-          LOGIN FORM PANEL
-      ========================= */}
-      <div className="auth-form-panel">
-
-        <div className="auth-form-wrapper">
-
-          {/* Mobile Brand */}
-          <div className="mobile-brand">
-
-            <Link to="/" className="auth-brand">
-
-              <span className="brand-mark">
-                D
-              </span>
-
-              <span className="brand-name">
-                Drive<span>Ease</span>
-              </span>
-
-            </Link>
-
-          </div>
-
-
-          {/* Heading */}
-          <div className="auth-heading">
-
-            <span className="eyebrow">
-              ACCOUNT ACCESS
-            </span>
-
-            <h2>
-              Welcome back
-            </h2>
-
-            <p>
-              Sign in to continue your rental journey.
-            </p>
-
-          </div>
-
-
-          {/* Error Message */}
-          {error && (
-            <div className="auth-error">
-              {error}
-            </div>
-          )}
-
-
-          {/* Login Form */}
-          <form
-            onSubmit={handleLogin}
-            className="auth-form"
-          >
-
-            {/* Email */}
-            <div className="form-field">
-
-              <label htmlFor="email">
-                Email address
-              </label>
-
-              <input
-                id="email"
-                type="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-
-            </div>
-
-
-            {/* Password */}
-            <div className="form-field">
-
-              <div className="field-label-row">
-
-                <label htmlFor="password">
-                  Password
-                </label>
-
-              </div>
-
-              <div className="password-input">
-
-                <input
-                  id="password"
-                  type={
-                    showPassword
-                      ? "text"
-                      : "password"
-                  }
-                  placeholder="Enter your password"
-                  value={password}
-                  onChange={(e) =>
-                    setPassword(e.target.value)
-                  }
-                  required
-                />
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setShowPassword(!showPassword)
-                  }
-                  className="password-toggle"
-                >
-                  {showPassword
-                    ? "Hide"
-                    : "Show"}
-                </button>
-
-              </div>
-
-            </div>
-
-
-            {/* Submit */}
-            <button
-              type="submit"
-              className="auth-submit"
-              disabled={loading}
-            >
-              {loading
-                ? "Signing in..."
-                : "Sign in"}
-
-              {!loading && (
-                <span>→</span>
-              )}
-
-            </button>
-
-          </form>
-
-
-          {/* Register Link */}
-          <div className="auth-switch">
-
-            <span>
-              Don't have an account?
-            </span>
-
-            <Link to="/register">
-              Create an account
-            </Link>
-
-          </div>
-
-        </div>
-
-      </div>
-
-    </div>
-  );
+  return <AuthShell title="Welcome back">
+    <p>{intent ? "Sign in to continue your rental request." : "Sign in to manage your DriveEase bookings."}</p>
+    {state?.registered && <p className="de-notice" role="status">Account created. You can now sign in.</p>}
+    <form noValidate className="de-form" onSubmit={signIn} aria-busy={status.loading}>
+      <label htmlFor="email">Email address<input type="email" id="email" name="email" autoComplete="username"
+        defaultValue={state?.email ?? ""} required /></label>
+      <PasswordField id="password" autoComplete="current-password" />
+      {status.error && <p className="de-notice de-error" role="alert">{status.error}</p>}
+      <button className="de-button" disabled={status.loading}>{status.loading ? "Signing in…" : "Sign in"}</button>
+    </form>
+    <p>New to DriveEase? <Link to="/register" state={{ rentalIntent: intent }}>Create an account</Link></p>
+  </AuthShell>;
 }
-
-export default Login;

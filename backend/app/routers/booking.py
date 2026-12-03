@@ -1,19 +1,65 @@
-from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.auth.security import get_current_user, require_admin
 from backend.app.database import get_db
 from backend.app.models.booking import Booking
 from backend.app.models.user import User
 from backend.app.models.vehicle import Vehicle
-from backend.app.schemas.booking import BookingCreate, BookingResponse
+from backend.app.pagination import Page, PageNumber, PageSize, list_or_page
+from backend.app.rental import (
+    BLOCKING_STATUSES, TRANSITIONS, commit_rental_change, lock_vehicle,
+    overlapping_reservations, rental_now, rental_terms, require_bookable,
+)
+from backend.app.schemas.booking import (
+    AdminBookingResponse, BookingCreate, BookingResponse, CustomerBookingResponse,
+)
 
 router = APIRouter(
     prefix="/bookings",
     tags=["Bookings"]
 )
+
+
+def require_no_overlap(db, vehicle_id, start, end, booking_id=None):
+    query = db.query(Booking.id).filter(*overlapping_reservations(vehicle_id, start, end))
+    if booking_id is not None:
+        query = query.filter(Booking.id != booking_id)
+    if query.with_for_update().first() is not None:
+        raise HTTPException(409, "Vehicle is already booked for these dates")
+
+
+def lock_booking(db, booking_id, customer_id=None):
+    query = db.query(Booking).filter(Booking.id == booking_id)
+    if customer_id is not None:
+        query = query.filter(Booking.customer_id == customer_id)
+    reference = query.with_entities(Booking.vehicle_id).first()
+    if reference is None:
+        raise HTTPException(404, "Booking not found")
+    vehicle = lock_vehicle(db, reference.vehicle_id)
+    booking = query.populate_existing().with_for_update().first()
+    if booking is None:
+        raise HTTPException(404, "Booking not found")
+    return booking, vehicle
+
+
+def transition_booking(db, booking, vehicle, next_status):
+    if booking.status == next_status and next_status in TRANSITIONS:
+        return booking
+    if next_status not in TRANSITIONS.get(booking.status, set()):
+        raise HTTPException(409, "Invalid booking status transition")
+    if next_status == "confirmed" and booking.start_date < rental_now():
+        raise HTTPException(409, "Pickup has already passed. Cancel this expired request.")
+    if next_status in BLOCKING_STATUSES:
+        require_bookable(vehicle)
+        require_no_overlap(db, vehicle.id, booking.start_date, booking.end_date, booking.id)
+    booking.status = next_status
+    commit_rental_change(db)
+    db.refresh(booking)
+    return booking
 
 
 # =========================
@@ -36,84 +82,22 @@ def create_booking(
             detail="Only customers can create bookings"
         )
 
-    # Check vehicle
-    vehicle = db.query(Vehicle).filter(
-        Vehicle.id == booking_data.vehicle_id
-    ).first()
-
-    if vehicle is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Vehicle not found"
-        )
-
-    # Check vehicle status
-    if (
-        not vehicle.is_available
-        or vehicle.status != "available"
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Vehicle is not available"
-        )
-
-    # Check dates
-    if booking_data.start_date >= booking_data.end_date:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="End date must be after start date"
-        )
-
-    # Prevent booking past dates
-    if booking_data.start_date < datetime.now(
-        booking_data.start_date.tzinfo
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Start date cannot be in the past"
-        )
-
-    # Check overlapping bookings
-    overlapping_booking = db.query(Booking).filter(
-        Booking.vehicle_id == booking_data.vehicle_id,
-        Booking.status.in_(
-            ["confirmed", "active"]
-        ),
-        Booking.start_date < booking_data.end_date,
-        Booking.end_date > booking_data.start_date
-    ).first()
-
-    if overlapping_booking:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Vehicle is already booked for these dates"
-        )
-
-    # Calculate rental days
-    rental_duration = (
-        booking_data.end_date - booking_data.start_date
+    vehicle = lock_vehicle(db, booking_data.vehicle_id)
+    require_bookable(vehicle)
+    start, end, number_of_days, price_per_day, total_amount = rental_terms(
+        booking_data.start_date, booking_data.end_date, vehicle.price_per_day
     )
+    require_no_overlap(db, vehicle.id, start, end)
 
-    number_of_days = rental_duration.days
-
-    if rental_duration.seconds > 0:
-        number_of_days += 1
-
-    if number_of_days < 1:
-        number_of_days = 1
-
-    # Price comes from database, not customer
-    price_per_day = vehicle.price_per_day
-
-    total_amount = (
-        number_of_days * price_per_day
-    )
+    if (booking_data.quoted_price_per_day is not None
+            and booking_data.quoted_price_per_day != price_per_day):
+        raise HTTPException(409, "The daily price has changed. Review the updated quote.")
 
     new_booking = Booking(
         customer_id=current_user.id,
         vehicle_id=vehicle.id,
-        start_date=booking_data.start_date,
-        end_date=booking_data.end_date,
+        start_date=start,
+        end_date=end,
         number_of_days=number_of_days,
         price_per_day=price_per_day,
         total_amount=total_amount,
@@ -121,7 +105,7 @@ def create_booking(
     )
 
     db.add(new_booking)
-    db.commit()
+    commit_rental_change(db)
     db.refresh(new_booking)
 
     return new_booking
@@ -132,15 +116,15 @@ def create_booking(
 # =========================
 @router.get(
     "/my",
-    response_model=list[BookingResponse]
+    response_model=list[CustomerBookingResponse]
 )
 def get_my_bookings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    bookings = db.query(Booking).filter(
+    bookings = db.query(Booking).options(joinedload(Booking.vehicle)).filter(
         Booking.customer_id == current_user.id
-    ).all()
+    ).order_by(Booking.created_at.desc(), Booking.id.desc()).all()
 
     return bookings
 
@@ -150,14 +134,14 @@ def get_my_bookings(
 # =========================
 @router.get(
     "/my/{booking_id}",
-    response_model=BookingResponse
+    response_model=CustomerBookingResponse
 )
 def get_my_booking(
     booking_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    booking = db.query(Booking).filter(
+    booking = db.query(Booking).options(joinedload(Booking.vehicle)).filter(
         Booking.id == booking_id,
         Booking.customer_id == current_user.id
     ).first()
@@ -183,46 +167,39 @@ def cancel_my_booking(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    booking = db.query(Booking).filter(
-        Booking.id == booking_id,
-        Booking.customer_id == current_user.id
-    ).first()
-
-    if booking is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Booking not found"
-        )
-
-    if booking.status not in [
-        "pending",
-        "confirmed"
-    ]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This booking cannot be cancelled"
-        )
-
-    booking.status = "cancelled"
-
-    db.commit()
-    db.refresh(booking)
-
-    return booking
+    booking, vehicle = lock_booking(db, booking_id, current_user.id)
+    return transition_booking(db, booking, vehicle, "cancelled")
 
 
 # =========================
 # ADMIN - GET ALL BOOKINGS
 # =========================
-@router.get(
-    "/admin/all",
-    response_model=list[BookingResponse]
-)
+@router.get("/admin/all", response_model=list[AdminBookingResponse] | Page[AdminBookingResponse])
 def get_all_bookings(
     admin: User = Depends(require_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    search: str | None = None,
+    booking_status: Literal["pending", "confirmed", "active", "completed", "cancelled"] | None = None,
+    sort: Literal["newest", "oldest"] = "newest",
+    page: PageNumber = None,
+    page_size: PageSize = None,
 ):
-    return db.query(Booking).all()
+    query = db.query(Booking).options(joinedload(Booking.customer), joinedload(Booking.vehicle))
+    if search and (term := search.strip()):
+        pattern = f"%{term}%"
+        matches = [
+            Booking.customer.has(or_(User.full_name.ilike(pattern), User.email.ilike(pattern))),
+            Booking.vehicle.has(or_(Vehicle.name.ilike(pattern), Vehicle.registration_number.ilike(pattern))),
+        ]
+        reference = term.removeprefix("#")
+        if reference.isascii() and reference.isdecimal() and len(reference) <= 10:
+            matches.append(Booking.id == int(reference))
+        query = query.filter(or_(*matches))
+    if booking_status:
+        query = query.filter(Booking.status == booking_status)
+    order = ((Booking.created_at.asc(), Booking.id.asc()) if sort == "oldest"
+             else (Booking.created_at.desc(), Booking.id.desc()))
+    return list_or_page(query, order, page, page_size)
 
 
 # =========================
@@ -230,16 +207,16 @@ def get_all_bookings(
 # =========================
 @router.get(
     "/admin/{booking_id}",
-    response_model=BookingResponse
+    response_model=AdminBookingResponse
 )
 def get_booking_by_admin(
     booking_id: int,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    booking = db.query(Booking).filter(
-        Booking.id == booking_id
-    ).first()
+    booking = (db.query(Booking)
+               .options(joinedload(Booking.customer), joinedload(Booking.vehicle))
+               .filter(Booking.id == booking_id).first())
 
     if booking is None:
         raise HTTPException(
@@ -263,53 +240,8 @@ def update_booking_status(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    allowed_statuses = [
-        "pending",
-        "confirmed",
-        "active",
-        "completed",
-        "cancelled"
-    ]
-
     booking_status = booking_status.lower()
-
-    if booking_status not in allowed_statuses:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid booking status"
-        )
-
-    booking = db.query(Booking).filter(
-        Booking.id == booking_id
-    ).first()
-
-    if booking is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Booking not found"
-        )
-
-    # Check overlap again before confirming
-    if booking_status == "confirmed":
-        overlapping_booking = db.query(Booking).filter(
-            Booking.vehicle_id == booking.vehicle_id,
-            Booking.id != booking.id,
-            Booking.status.in_(
-                ["confirmed", "active"]
-            ),
-            Booking.start_date < booking.end_date,
-            Booking.end_date > booking.start_date
-        ).first()
-
-        if overlapping_booking:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Vehicle is already booked for these dates"
-            )
-
-    booking.status = booking_status
-
-    db.commit()
-    db.refresh(booking)
-
-    return booking
+    if booking_status not in TRANSITIONS:
+        raise HTTPException(422, "Invalid booking status")
+    booking, vehicle = lock_booking(db, booking_id)
+    return transition_booking(db, booking, vehicle, booking_status)

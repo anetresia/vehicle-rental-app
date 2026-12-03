@@ -1,7 +1,13 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react()],
-  base: '/vehicle-rental-app/',
-})
+
+  // Local development:
+  // http://localhost:5173/
+
+  // GitHub Pages build:
+  // /vehicle-rental-app/
+  base: command === "build" ? "/vehicle-rental-app/" : "/",
+}));

@@ -8699,6 +8699,17 @@ button {
   overflow-x: auto;
 }
 
+.admin-table-wrapper {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.admin-table-wrapper:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
 .customer-table {
   width: 100%;
   min-width: 850px;

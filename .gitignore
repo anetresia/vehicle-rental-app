@@ -1,0 +1,42 @@
+# Dependencies and virtual environments
+node_modules/
+venv/
+.venv/
+env/
+ENV/
+
+# Python bytecode and caches
+__pycache__/
+pycache/
+*.py[cod]
+.pytest_cache/
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
+.envrc
+
+# Database dumps and disposable local databases
+backups/
+db-backups/
+*.sql
+*.sql.*
+*.dump
+*.dump.*
+*.bak
+*.backup
+*.bkp
+*.sqlite
+*.sqlite3
+/.phase3e-mysql-*/
+
+# Generated builds and test output
+dist/
+dist-ssr/
+build/
+coverage/
+test-results/
+playwright-report/
+/artifacts/

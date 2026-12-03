@@ -1,6 +1,7 @@
+from decimal import Decimal
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String
+from sqlalchemy import Boolean, DateTime, Float, Numeric, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.database import Base
@@ -64,8 +65,8 @@ class Vehicle(Base):
         nullable=False,
     )
 
-    price_per_day: Mapped[float] = mapped_column(
-        Float,
+    price_per_day: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
         nullable=False,
     )
 

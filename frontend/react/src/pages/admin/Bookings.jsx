@@ -1,81 +1,60 @@
-import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { money, dateLabel } from "../../services/customerFormat";
+import { StatusBadge } from "../../components/CustomerShell";
+import { AdminShell, AdminTable, AdminNotice, AdminListState, AdminConfirmDialog } from "../../components/AdminShell";
+import useAdminConfirm from "../../services/useAdminConfirm";
+import { useState } from "react";
 import api from "../../services/api";
+import useApiRead from "../../services/useApiRead";
+import useAdminList from "../../services/useAdminList";
+import useActionLock from "../../services/useActionLock";
+import { AdminListFilters, AdminListPages } from "../../components/AdminListControls";
+
+const nextBookingStatuses = {
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["active", "cancelled"],
+  active: ["completed"],
+};
+
+function bookingStatusOptions(booking) {
+  const { status: currentStatus, confirmation_expired: expired } = booking;
+  const nextStatuses = nextBookingStatuses[currentStatus] ?? [];
+  return [currentStatus, ...nextStatuses.filter((status) => !expired || status !== "confirmed")].map((status) => (
+    <option key={status} value={status}>
+      {status.charAt(0).toUpperCase() + status.slice(1)}
+    </option>
+  ));
+}
 
 function AdminBookings() {
-  const navigate = useNavigate();
+  const { ask, dialogRef, finish, message } = useAdminConfirm();
 
-  const [bookings, setBookings] = useState([]);
-  const [selectedBooking, setSelectedBooking] =
-    useState(null);
+  const [detailId, setDetailId] = useState(null);
+  const { data: selectedBooking, loading: detailsLoading, error: detailError, reload: reloadDetail } = useApiRead(
+    detailId === null ? null : `/bookings/admin/${detailId}`, "Failed to load booking details."
+  );
 
-  const [loading, setLoading] = useState(true);
-  const [detailsLoading, setDetailsLoading] =
-    useState(false);
-  const [updatingId, setUpdatingId] =
-    useState(null);
 
-  const [error, setError] = useState("");
+  const list = useAdminList("/bookings/admin/all", "Failed to load bookings.", "newest");
+  const { data, loading, error: loadError, reload } = list;
+  const bookings = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const action = useActionLock();
+  const [actionError, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] =
-    useState("all");
 
   // =========================
   // GET ALL BOOKINGS
   // =========================
 
-  const getBookings = async () => {
-    try {
-      setLoading(true);
-      setError("");
-
-      const response = await api.get(
-        "/bookings/admin/all"
-      );
-
-      setBookings(response.data);
-    } catch (error) {
-      console.log(error);
-
-      setError(
-        error.response?.data?.detail ||
-          "Failed to load bookings."
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    getBookings();
-  }, []);
-
   // =========================
   // GET ONE BOOKING
   // =========================
 
-  const viewBooking = async (bookingId) => {
-    try {
-      setDetailsLoading(true);
-      setError("");
-
-      const response = await api.get(
-        `/bookings/admin/${bookingId}`
-      );
-
-      setSelectedBooking(response.data);
-    } catch (error) {
-      console.log(error);
-
-      setError(
-        error.response?.data?.detail ||
-          "Failed to load booking details."
-      );
-    } finally {
-      setDetailsLoading(false);
-    }
+  const viewBooking = (id) => {
+    setError("");
+    setDetailId(id);
+    reloadDetail();
   };
 
   // =========================
@@ -86,20 +65,19 @@ function AdminBookings() {
     bookingId,
     newStatus
   ) => {
-    if (!newStatus) {
+    if (!newStatus || action.pending) {
       return;
     }
 
-    const confirmed = window.confirm(
+    const confirmed = await ask(
       `Change this booking status to ${newStatus}?`
     );
 
-    if (!confirmed) {
+    if (!confirmed || !action.begin()) {
       return;
     }
 
     try {
-      setUpdatingId(bookingId);
       setError("");
       setSuccess("");
 
@@ -117,722 +95,70 @@ function AdminBookings() {
         `Booking #${bookingId} updated to ${newStatus}.`
       );
 
-      await getBookings();
+      reload();
 
-      if (selectedBooking?.id === bookingId) {
-        const response = await api.get(
-          `/bookings/admin/${bookingId}`
-        );
-
-        setSelectedBooking(response.data);
-      }
+      if (selectedBooking?.id === bookingId) reloadDetail();
     } catch (error) {
-      console.log(error);
-
       setError(
         error.response?.data?.detail ||
           "Failed to update booking status."
       );
-    } finally {
-      setUpdatingId(null);
-    }
-  };
-
-  // =========================
-  // HELPERS
-  // =========================
-
-  const formatDate = (date) => {
-    if (!date) {
-      return "—";
-    }
-
-    return new Date(date).toLocaleDateString(
-      "en-GB",
-      {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
+      if (error.response?.status === 409) {
+        reload();
+        if (selectedBooking?.id === bookingId) reloadDetail();
       }
-    );
-  };
-
-  const formatStatus = (status) => {
-    if (!status) {
-      return "Unknown";
+    } finally {
+      action.finish();
     }
-
-    return (
-      status.charAt(0).toUpperCase() +
-      status.slice(1)
-    );
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("role");
-    localStorage.removeItem("userName");
-
-    navigate("/login");
-  };
-
-  // =========================
-  // FILTER
-  // =========================
-
-  const filteredBookings = bookings.filter(
-    (booking) => {
-      const text = search
-        .toLowerCase()
-        .trim();
-
-      const matchesSearch =
-        !text ||
-        String(booking.id).includes(text) ||
-        String(booking.vehicle_id).includes(
-          text
-        ) ||
-        String(booking.user_id || "").includes(
-          text
-        ) ||
-        booking.status
-          ?.toLowerCase()
-          .includes(text) ||
-        booking.vehicle?.name
-          ?.toLowerCase()
-          .includes(text) ||
-        booking.user?.full_name
-          ?.toLowerCase()
-          .includes(text) ||
-        booking.user?.email
-          ?.toLowerCase()
-          .includes(text);
-
-      const matchesStatus =
-        statusFilter === "all" ||
-        booking.status === statusFilter;
-
-      return matchesSearch && matchesStatus;
-    }
-  );
-
-  return (
-    <div className="admin-page">
-
-      {/* SIDEBAR */}
-
-      <aside className="admin-sidebar">
-
-        <Link
-          to="/admin"
-          className="admin-brand"
-        >
-          <span className="admin-brand-icon">
-            D
-          </span>
-
-          <div>
-            <strong>DriveEase</strong>
-            <small>Admin Panel</small>
-          </div>
-        </Link>
-
-
-        <div className="admin-menu-title">
-          MANAGEMENT
-        </div>
-
-
-        <nav className="admin-menu">
-
-          <Link to="/admin">
-            <span>▦</span>
-            Dashboard
-          </Link>
-
-          <Link to="/admin/vehicles">
-            <span>🚘</span>
-            Vehicles
-          </Link>
-
-          <Link to="/admin/customers">
-            <span>♙</span>
-            Customers
-          </Link>
-
-          <Link
-            to="/admin/bookings"
-            className="admin-menu-active"
-          >
-            <span>▣</span>
-            Bookings
-          </Link>
-
-        </nav>
-
-
-        <div className="admin-sidebar-bottom">
-
-          <Link to="/">
-            <span>←</span>
-            View Website
-          </Link>
-
-          <button onClick={handleLogout}>
-            <span>↪</span>
-            Logout
-          </button>
-
-        </div>
-
-      </aside>
-
-
-      {/* MAIN */}
-
-      <main className="admin-main">
-
-        {/* TOPBAR */}
-
-        <header className="admin-topbar">
-
-          <div>
-            <p>MANAGEMENT</p>
-            <h1>Bookings</h1>
-          </div>
-
-          <div className="admin-profile">
-
-            <div className="admin-profile-text">
-              <strong>
-                {localStorage.getItem(
-                  "userName"
-                ) || "Administrator"}
-              </strong>
-
-              <span>Admin</span>
-            </div>
-
-            <div className="admin-avatar">
-              A
-            </div>
-
-          </div>
-
-        </header>
-
-
-        {/* PAGE HEADING */}
-
-        <section className="admin-bookings-heading">
-
-          <div>
-            <span>BOOKING MANAGEMENT</span>
-
-            <h2>Manage Bookings</h2>
-
-            <p>
-              Review rental requests and manage
-              booking statuses.
-            </p>
-          </div>
-
-          <div className="admin-bookings-count">
-            <span>Total Bookings</span>
-
-            <strong>
-              {bookings.length}
-            </strong>
-          </div>
-
-        </section>
-
-
-        {/* MESSAGES */}
-
-        {error && (
-          <div className="admin-vehicle-error">
-            {error}
-          </div>
-        )}
-
-        {success && (
-          <div className="admin-vehicle-success">
-            {success}
-          </div>
-        )}
-
-
-        {/* SELECTED BOOKING */}
-
-        {selectedBooking && (
-          <section className="admin-booking-details">
-
-            <div className="admin-booking-details-header">
-
-              <div>
-                <span>BOOKING DETAILS</span>
-
-                <h2>
-                  Booking #{selectedBooking.id}
-                </h2>
-              </div>
-
-              <button
-                onClick={() =>
-                  setSelectedBooking(null)
-                }
-              >
-                ✕
-              </button>
-
-            </div>
-
-
-            <div className="admin-booking-detail-grid">
-
-              <div>
-                <span>Customer</span>
-
-                <strong>
-                  {selectedBooking.user
-                    ?.full_name ||
-                    selectedBooking.customer
-                      ?.full_name ||
-                    `Customer #${
-                      selectedBooking.user_id ||
-                      selectedBooking.customer_id ||
-                      "—"
-                    }`}
-                </strong>
-              </div>
-
-
-              <div>
-                <span>Vehicle</span>
-
-                <strong>
-                  {selectedBooking.vehicle?.name ||
-                    `Vehicle #${selectedBooking.vehicle_id}`}
-                </strong>
-              </div>
-
-
-              <div>
-                <span>Start Date</span>
-
-                <strong>
-                  {formatDate(
-                    selectedBooking.start_date
-                  )}
-                </strong>
-              </div>
-
-
-              <div>
-                <span>End Date</span>
-
-                <strong>
-                  {formatDate(
-                    selectedBooking.end_date
-                  )}
-                </strong>
-              </div>
-
-
-              <div>
-                <span>Total Days</span>
-
-                <strong>
-                  {selectedBooking.total_days ??
-                    "—"}
-                </strong>
-              </div>
-
-
-              <div>
-                <span>Total Amount</span>
-
-                <strong>
-                  Rs.{" "}
-                  {selectedBooking.total_amount ??
-                    "—"}
-                </strong>
-              </div>
-
-
-              <div>
-                <span>Status</span>
-
-                <span
-                  className={`booking-status status-${selectedBooking.status}`}
-                >
-                  {formatStatus(
-                    selectedBooking.status
-                  )}
-                </span>
-              </div>
-
-
-              <div>
-                <span>Created</span>
-
-                <strong>
-                  {formatDate(
-                    selectedBooking.created_at
-                  )}
-                </strong>
-              </div>
-
-            </div>
-
-
-            <div className="admin-booking-detail-actions">
-
-              <label>
-                Change Booking Status
-              </label>
-
-              <select
-                value={selectedBooking.status}
-                disabled={
-                  updatingId ===
-                  selectedBooking.id
-                }
-                onChange={(e) =>
-                  updateBookingStatus(
-                    selectedBooking.id,
-                    e.target.value
-                  )
-                }
-              >
-                <option value="pending">
-                  Pending
-                </option>
-
-                <option value="confirmed">
-                  Confirmed
-                </option>
-
-                <option value="active">
-                  Active
-                </option>
-
-                <option value="completed">
-                  Completed
-                </option>
-
-                <option value="cancelled">
-                  Cancelled
-                </option>
-              </select>
-
-            </div>
-
-          </section>
-        )}
-
-
-        {/* FILTER BAR */}
-
-        <section className="admin-booking-list-card">
-
-          <div className="admin-booking-list-top">
-
-            <div>
-              <span>RENTAL BOOKINGS</span>
-
-              <h2>All Bookings</h2>
-
-              <p>
-                {filteredBookings.length} booking
-                {filteredBookings.length !== 1
-                  ? "s"
-                  : ""}{" "}
-                found
-              </p>
-            </div>
-
-
-            <div className="admin-booking-filters">
-
-              <input
-                type="text"
-                placeholder="Search booking..."
-                value={search}
-                onChange={(e) =>
-                  setSearch(e.target.value)
-                }
-              />
-
-              <select
-                value={statusFilter}
-                onChange={(e) =>
-                  setStatusFilter(
-                    e.target.value
-                  )
-                }
-              >
-                <option value="all">
-                  All Status
-                </option>
-
-                <option value="pending">
-                  Pending
-                </option>
-
-                <option value="confirmed">
-                  Confirmed
-                </option>
-
-                <option value="active">
-                  Active
-                </option>
-
-                <option value="completed">
-                  Completed
-                </option>
-
-                <option value="cancelled">
-                  Cancelled
-                </option>
-              </select>
-
-              <button onClick={getBookings}>
-                Refresh
-              </button>
-
-            </div>
-
-          </div>
-
-
-          {/* LOADING */}
-
-          {loading ? (
-            <div className="admin-table-loading">
-
-              <div className="vehicle-loader"></div>
-
-              <p>Loading bookings...</p>
-
-            </div>
-          ) : filteredBookings.length === 0 ? (
-            <div className="admin-table-empty">
-
-              <span>▣</span>
-
-              <h3>No bookings found</h3>
-
-              <p>
-                There are no bookings matching
-                your current filter.
-              </p>
-
-            </div>
-          ) : (
-            <div className="admin-table-wrapper">
-
-              <table className="admin-booking-table">
-
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Customer</th>
-                    <th>Vehicle</th>
-                    <th>Rental Period</th>
-                    <th>Amount</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-
-
-                <tbody>
-
-                  {filteredBookings.map(
-                    (booking) => (
-                      <tr key={booking.id}>
-
-                        <td>
-                          <strong>
-                            #{booking.id}
-                          </strong>
-                        </td>
-
-
-                        <td>
-                          <div className="admin-booking-customer">
-
-                            <div className="admin-booking-avatar">
-                              {(
-                                booking.user
-                                  ?.full_name ||
-                                booking.customer
-                                  ?.full_name ||
-                                "C"
-                              )
-                                .charAt(0)
-                                .toUpperCase()}
-                            </div>
-
-                            <div>
-                              <strong>
-                                {booking.user
-                                  ?.full_name ||
-                                  booking.customer
-                                    ?.full_name ||
-                                  `Customer #${
-                                    booking.user_id ||
-                                    booking.customer_id ||
-                                    "—"
-                                  }`}
-                              </strong>
-
-                              <span>
-                                {booking.user
-                                  ?.email ||
-                                  booking.customer
-                                    ?.email ||
-                                  ""}
-                              </span>
-                            </div>
-
-                          </div>
-                        </td>
-
-
-                        <td>
-                          <div className="admin-booking-vehicle">
-                            <strong>
-                              {booking.vehicle
-                                ?.name ||
-                                `Vehicle #${booking.vehicle_id}`}
-                            </strong>
-
-                            <span>
-                              {booking.vehicle
-                                ? `${booking.vehicle.brand} ${booking.vehicle.model}`
-                                : ""}
-                            </span>
-                          </div>
-                        </td>
-
-
-                        <td>
-                          <div className="admin-rental-dates">
-
-                            <strong>
-                              {formatDate(
-                                booking.start_date
-                              )}
-                            </strong>
-
-                            <span>to</span>
-
-                            <strong>
-                              {formatDate(
-                                booking.end_date
-                              )}
-                            </strong>
-
-                          </div>
-                        </td>
-
-
-                        <td>
-                          <strong>
-                            Rs.{" "}
-                            {booking.total_amount ??
-                              "—"}
-                          </strong>
-                        </td>
-
-
-                        <td>
-                          <span
-                            className={`booking-status status-${booking.status}`}
-                          >
-                            {formatStatus(
-                              booking.status
-                            )}
-                          </span>
-                        </td>
-
-
-                        <td>
-                          <div className="admin-booking-actions">
-
-                            <button
-                              className="admin-booking-view"
-                              onClick={() =>
-                                viewBooking(
-                                  booking.id
-                                )
-                              }
-                              disabled={
-                                detailsLoading
-                              }
-                            >
-                              View
-                            </button>
-
-
-                            <select
-                              value={
-                                booking.status
-                              }
-                              disabled={
-                                updatingId ===
-                                booking.id
-                              }
-                              onChange={(e) =>
-                                updateBookingStatus(
-                                  booking.id,
-                                  e.target.value
-                                )
-                              }
-                            >
-                              <option value="pending">
-                                Pending
-                              </option>
-
-                              <option value="confirmed">
-                                Confirmed
-                              </option>
-
-                              <option value="active">
-                                Active
-                              </option>
-
-                              <option value="completed">
-                                Completed
-                              </option>
-
-                              <option value="cancelled">
-                                Cancelled
-                              </option>
-                            </select>
-
-                          </div>
-                        </td>
-
-                      </tr>
-                    )
-                  )}
-
-                </tbody>
-
-              </table>
-
-            </div>
-          )}
-
-        </section>
-
-      </main>
-    </div>
-  );
+  function statusMenu(booking) {
+    return <select aria-label={`Change status for booking ${booking.id}`} value={booking.status}
+      disabled={action.pending} onChange={(event) => {
+        event.currentTarget.focus();
+        void updateBookingStatus(booking.id, event.target.value);
+      }}>{bookingStatusOptions(booking)}</select>;
+  }
+
+  return <AdminShell title="Bookings" description="Review rental requests, pickup dates, and booking status.">
+    <AdminNotice error={actionError} success={success} />
+    {detailId !== null && <section className="da-panel da-section da-detail" aria-label="Booking details">
+      <div className="da-section-head"><h2>Booking #{detailId}</h2><button className="da-quiet" onClick={() => setDetailId(null)}>Close details</button></div>
+      <AdminListState loading={detailsLoading} error={detailError} empty={!selectedBooking} reload={reloadDetail}>
+        {selectedBooking && <>
+          <dl className="da-description">
+            <div><dt>Customer</dt><dd>{selectedBooking.customer?.full_name || `Customer #${selectedBooking.customer_id}`}</dd></div>
+            <div><dt>Email</dt><dd>{selectedBooking.customer?.email || "Unavailable"}</dd></div>
+            <div><dt>Phone</dt><dd>{selectedBooking.customer?.phone || "Unavailable"}</dd></div>
+            <div><dt>Vehicle</dt><dd>{selectedBooking.vehicle?.name || `Vehicle #${selectedBooking.vehicle_id}`}</dd></div>
+            <div><dt>Registration</dt><dd>{selectedBooking.vehicle?.registration_number || "Unavailable"}</dd></div>
+            <div><dt>Pickup and return</dt><dd>{dateLabel(selectedBooking.start_date)} to {dateLabel(selectedBooking.end_date)}</dd></div>
+            <div><dt>Daily rate</dt><dd>{money(selectedBooking.price_per_day)}</dd></div>
+            <div><dt>Billed days</dt><dd>{selectedBooking.number_of_days}</dd></div>
+            <div><dt>Total</dt><dd>{money(selectedBooking.total_amount)}</dd></div>
+            <div><dt>Created</dt><dd>{dateLabel(selectedBooking.created_at)}</dd></div>
+          </dl>
+          {selectedBooking.confirmation_expired && <p className="de-notice de-error">Pickup has passed. This pending request can only be cancelled.</p>}
+          <div className="da-actions admin-booking-detail-actions"><StatusBadge status={selectedBooking.status} />{statusMenu(selectedBooking)}</div>
+        </>}
+      </AdminListState>
+    </section>}
+    <section className="da-panel da-list">
+      <div className="da-list-header"><div className="da-section-head"><h2>All bookings</h2><span aria-live="polite">{total} found</span></div>
+        <AdminListFilters list={list} placeholder="Booking, customer or vehicle" statuses={["pending","confirmed","active","completed","cancelled"].map((value) => [value,value])} sorts={[["newest","Newest first"],["oldest","Oldest first"]]} /></div>
+      <AdminListState loading={loading} error={loadError} empty={!bookings.length} reload={reload}>
+        <AdminTable label="Bookings table"><table className="da-table"><thead><tr>{["Reference","Customer","Vehicle","Rental period","Total","Status","Actions"].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{bookings.map((booking) => <tr key={booking.id}>
+            <td>#{booking.id}</td><td><strong>{booking.customer?.full_name || `Customer #${booking.customer_id}`}</strong><small>{booking.customer?.email}</small></td>
+            <td>{booking.vehicle?.name || `Vehicle #${booking.vehicle_id}`}<small>{booking.vehicle?.registration_number}</small></td>
+            <td>{dateLabel(booking.start_date)}<small>to {dateLabel(booking.end_date)}</small></td><td>{money(booking.total_amount)}</td>
+            <td><StatusBadge status={booking.status} />{booking.confirmation_expired && <small>Pickup passed</small>}</td>
+            <td><div className="da-row-actions"><button className="da-quiet" type="button" onClick={() => viewBooking(booking.id)}>View</button>{statusMenu(booking)}</div></td>
+          </tr>)}</tbody></table></AdminTable>
+      </AdminListState><AdminListPages list={list} />
+    </section>
+    <AdminConfirmDialog dialogRef={dialogRef} finish={finish} message={message} />
+  </AdminShell>;
 }
 
 export default AdminBookings;

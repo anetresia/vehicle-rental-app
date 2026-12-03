@@ -1,70 +1,38 @@
-# User model import pannrom
-from backend.app.models.user import User
+import os
 
-# Booking model import pannrom
-# SQLAlchemy relationship properly load aaga idhu thevai
-from backend.app.models.booking import Booking
+from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
-# Vehicle model import pannrom
-from backend.app.models.vehicle import Vehicle
-
-# Database session import pannrom
-from backend.app.database import SessionLocal
-
-# Password hash panna function import pannrom
 from backend.app.auth.security import hash_password
+from backend.app.database import SessionLocal
+from backend.app.models import booking, vehicle  # Register SQLAlchemy relationships.
+from backend.app.models.user import User
+from backend.app.schemas.user import UserCreate
 
 
 def create_admin():
-    # Database connection/session create pannrom
-    db = SessionLocal()
+    try:
+        admin = UserCreate(
+            email=os.getenv("RENTAL_ADMIN_EMAIL", ""),
+            password=os.getenv("RENTAL_ADMIN_PASSWORD", ""),
+            full_name=os.getenv("RENTAL_ADMIN_NAME", ""),
+            phone=os.getenv("RENTAL_ADMIN_PHONE", ""),
+        )
+    except ValidationError:
+        raise SystemExit("Set valid RENTAL_ADMIN_EMAIL, RENTAL_ADMIN_PASSWORD, "
+                         "RENTAL_ADMIN_NAME and RENTAL_ADMIN_PHONE values.") from None
+    if len(admin.password) < 8:
+        raise SystemExit("The provisioning password must contain at least 8 characters.")
 
     try:
-        # Already admin account irukka-nu check pannrom
-        existing_admin = db.query(User).filter(
-            User.email == "admin@gmail.com"
-        ).first()
-
-        # Already irundha duplicate admin create panna maatom
-        if existing_admin:
-            print("Admin already exists!")
-            return
-
-        # New admin user create pannrom
-        admin = User(
-            full_name="Admin User",
-            email="admin@gmail.com",
-            phone="0771234567",
-            hashed_password=hash_password("admin123"),
-            role="admin",
-            is_active=True,
-        )
-
-        # Admin-ai database session-kku add pannrom
-        db.add(admin)
-
-        # Database-la save pannrom
-        db.commit()
-
-        # Created admin details refresh pannrom
-        db.refresh(admin)
-
-        print("================================")
-        print("Admin created successfully!")
-        print("Email: admin@gmail.com")
-        print("Password: admin123")
-        print("Role: admin")
-        print("================================")
-
-    except Exception as error:
-        # Error vandha changes rollback pannrom
-        db.rollback()
-        print("Error creating admin:")
-        print(error)
-
-    finally:
-        # Database connection close pannrom
-        db.close()
+        with SessionLocal.begin() as db:
+            if db.query(User.id).filter(User.email == admin.email).first() is not None:
+                raise SystemExit("An account already exists for the requested email.")
+            db.add(User(email=admin.email, full_name=admin.full_name, phone=admin.phone,
+                        hashed_password=hash_password(admin.password), role="admin", is_active=True))
+    except SQLAlchemyError:
+        raise SystemExit("Admin provisioning failed. No account was overwritten.") from None
+    print("Administrator created.")
 
 
 if __name__ == "__main__":

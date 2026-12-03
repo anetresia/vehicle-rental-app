@@ -1,12 +1,26 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import and_, exists, or_
 from sqlalchemy.orm import Session
 
 from backend.app.auth.security import require_admin
 from backend.app.database import get_db
+from backend.app.rental import (
+    RENTAL_ZONE, commit_rental_change, lock_vehicle, overlapping_reservations,
+    rental_now, rental_price, rental_window,
+)
+from backend.app.models.booking import Booking
 from backend.app.models.user import User
 from backend.app.models.vehicle import Vehicle
+from backend.app.pagination import Page, PageNumber, PageSize, list_or_page
 from backend.app.schemas.vehicle import (
+    PublicVehicleResponse,
+    RentalQuote,
     VehicleCreate,
+    VehiclePage,
     VehicleResponse,
     VehicleUpdate,
 )
@@ -24,7 +38,7 @@ router = APIRouter(
 # =========================
 @router.get(
     "",
-    response_model=list[VehicleResponse]
+    response_model=list[PublicVehicleResponse] | VehiclePage
 )
 def get_vehicles(
     search: str | None = None,
@@ -32,10 +46,18 @@ def get_vehicles(
     brand: str | None = None,
     transmission: str | None = None,
     fuel_type: str | None = None,
-    max_price: float | None = Query(default=None, gt=0),
+    max_price: Annotated[Decimal | None, Query(gt=0)] = None,
     available_only: bool = False,
+    pickup_date: datetime | None = None,
+    return_date: datetime | None = None,
+    sort: Literal["price_asc", "price_desc", "newest"] | None = None,
+    page: Annotated[int | None, Query(ge=1, le=1_000_000)] = None,
+    page_size: Annotated[int | None, Query(ge=1, le=100)] = None,
     db: Session = Depends(get_db)
 ):
+    if (pickup_date is None) != (return_date is None):
+        raise HTTPException(422, "Supply both pickup and return dates")
+
     query = db.query(Vehicle)
 
     if search:
@@ -70,13 +92,78 @@ def get_vehicles(
             Vehicle.price_per_day <= max_price
         )
 
-    if available_only:
+    if available_only or pickup_date is not None:
         query = query.filter(
             Vehicle.is_available.is_(True),
             Vehicle.status == "available"
         )
 
-    return query.all()
+    if pickup_date is not None:
+        start, end, _ = rental_window(pickup_date, return_date)
+        query = query.filter(~exists().where(*overlapping_reservations(Vehicle.id, start, end)))
+
+    orders = {
+        "price_asc": (Vehicle.price_per_day.asc(), Vehicle.id.asc()),
+        "price_desc": (Vehicle.price_per_day.desc(), Vehicle.id.asc()),
+        "newest": (Vehicle.created_at.desc(), Vehicle.id.desc()),
+    }
+    if page is None and page_size is None:
+        return query.order_by(*orders[sort]).all() if sort else query.all()
+
+    page = page or 1
+    page_size = page_size or 12
+    total = query.count()
+    items = (query.order_by(*orders[sort or "newest"])
+             .offset((page - 1) * page_size).limit(page_size).all())
+    return {
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": (total + page_size - 1) // page_size,
+    }
+
+
+@router.get("/admin", response_model=list[VehicleResponse] | Page[VehicleResponse])
+def get_admin_vehicles(
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    search: str | None = None,
+    vehicle_status: Literal["available", "rented", "maintenance", "inactive"] | None = None,
+    sort: Literal["newest", "price_asc", "price_desc"] = "newest",
+    page: PageNumber = None,
+    page_size: PageSize = None,
+):
+    query = db.query(Vehicle)
+    if search and (term := search.strip()):
+        pattern = f"%{term}%"
+        query = query.filter(or_(Vehicle.name.ilike(pattern), Vehicle.brand.ilike(pattern),
+                                 Vehicle.model.ilike(pattern), Vehicle.registration_number.ilike(pattern)))
+    if vehicle_status:
+        query = query.filter(Vehicle.status == vehicle_status)
+    order = {
+        "newest": (Vehicle.created_at.desc(), Vehicle.id.desc()),
+        "price_asc": (Vehicle.price_per_day.asc(), Vehicle.id.asc()),
+        "price_desc": (Vehicle.price_per_day.desc(), Vehicle.id.asc()),
+    }
+    return list_or_page(query, order[sort], page, page_size)
+
+
+def require_no_protected_rentals(db, vehicle_id):
+    # Caller holds the vehicle lock. The locking read sees the latest booking
+    # status even if the request already opened a repeatable-read snapshot.
+    protected = db.query(Booking.id).filter(
+        Booking.vehicle_id == vehicle_id,
+        or_(Booking.status == "active",
+            and_(Booking.status == "confirmed", Booking.start_date >= rental_now())),
+    ).with_for_update().first()
+    if protected is not None:
+        raise HTTPException(409, "This vehicle has an upcoming confirmed reservation or an active rental.")
+
+
+def validate_availability(status_value, is_available):
+    if is_available and status_value != "available":
+        raise HTTPException(422, "Only vehicles with available status can be bookable")
 
 
 # =========================
@@ -84,7 +171,7 @@ def get_vehicles(
 # =========================
 @router.get(
     "/{vehicle_id}",
-    response_model=VehicleResponse
+    response_model=PublicVehicleResponse
 )
 def get_vehicle(
     vehicle_id: int,
@@ -101,6 +188,33 @@ def get_vehicle(
         )
 
     return vehicle
+
+
+@router.get("/{vehicle_id}/quote", response_model=RentalQuote)
+def get_rental_quote(
+    vehicle_id: int,
+    response: Response,
+    pickup_date: datetime,
+    return_date: datetime,
+    db: Session = Depends(get_db),
+):
+    start, end, days = rental_window(pickup_date, return_date)
+    overlap = exists().where(*overlapping_reservations(Vehicle.id, start, end))
+    result = db.query(Vehicle, overlap).filter(Vehicle.id == vehicle_id).first()
+    if result is None:
+        raise HTTPException(404, "Vehicle not found")
+    vehicle, blocked = result
+    rate, total = rental_price(vehicle.price_per_day, days)
+    response.headers["Cache-Control"] = "no-store"
+    return RentalQuote(
+        vehicle_id=vehicle.id,
+        pickup_date=start.replace(tzinfo=RENTAL_ZONE),
+        return_date=end.replace(tzinfo=RENTAL_ZONE),
+        available=vehicle.is_available and vehicle.status == "available" and not blocked,
+        number_of_days=days,
+        price_per_day=rate,
+        total_amount=total,
+    )
 
 
 # =========================
@@ -127,12 +241,13 @@ def create_vehicle(
             detail="Registration number already exists"
         )
 
+    validate_availability(vehicle_data.status, vehicle_data.is_available)
     new_vehicle = Vehicle(
         **vehicle_data.model_dump()
     )
 
     db.add(new_vehicle)
-    db.commit()
+    commit_rental_change(db)
     db.refresh(new_vehicle)
 
     return new_vehicle
@@ -151,19 +266,22 @@ def update_vehicle(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    vehicle = db.query(Vehicle).filter(
-        Vehicle.id == vehicle_id
-    ).first()
-
-    if vehicle is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Vehicle not found"
-        )
+    vehicle = lock_vehicle(db, vehicle_id)
 
     update_data = vehicle_data.model_dump(
         exclude_unset=True
     )
+
+    if any(value is None for field, value in update_data.items() if field not in {"image", "mileage"}):
+        raise HTTPException(422, "Required vehicle fields cannot be null")
+    if {"status", "is_available"} & update_data.keys():
+        next_status = update_data.get("status", vehicle.status)
+        next_available = update_data.get("is_available", vehicle.is_available)
+        validate_availability(next_status, next_available)
+        was_bookable = vehicle.is_available and vehicle.status == "available"
+        if (next_status == "inactive" and vehicle.status != "inactive"
+                or was_bookable and not next_available):
+            require_no_protected_rentals(db, vehicle.id)
 
     if "registration_number" in update_data:
         existing_vehicle = db.query(Vehicle).filter(
@@ -181,7 +299,7 @@ def update_vehicle(
     for field, value in update_data.items():
         setattr(vehicle, field, value)
 
-    db.commit()
+    commit_rental_change(db)
     db.refresh(vehicle)
 
     return vehicle
@@ -199,20 +317,13 @@ def deactivate_vehicle(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    vehicle = db.query(Vehicle).filter(
-        Vehicle.id == vehicle_id
-    ).first()
+    vehicle = lock_vehicle(db, vehicle_id)
 
-    if vehicle is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Vehicle not found"
-        )
-
+    require_no_protected_rentals(db, vehicle.id)
     vehicle.is_available = False
     vehicle.status = "inactive"
 
-    db.commit()
+    commit_rental_change(db)
     db.refresh(vehicle)
 
     return vehicle
@@ -230,17 +341,14 @@ def delete_vehicle(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
-    vehicle = db.query(Vehicle).filter(
-        Vehicle.id == vehicle_id
-    ).first()
+    vehicle = lock_vehicle(db, vehicle_id)
 
-    if vehicle is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Vehicle not found"
-        )
-
+    history = db.query(Booking.id).filter(
+        Booking.vehicle_id == vehicle.id
+    ).with_for_update().first()
+    if history is not None:
+        raise HTTPException(409, "Vehicle has booking history. Deactivate it instead.")
     db.delete(vehicle)
-    db.commit()
+    commit_rental_change(db)
 
     return None

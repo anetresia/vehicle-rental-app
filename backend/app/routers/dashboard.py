@@ -56,12 +56,13 @@ def get_dashboard_stats(
         Booking.status == "cancelled"
     ).count()
 
-    total_revenue = db.query(
+    completed_rental_value = db.query(
         func.sum(Booking.total_amount)
     ).filter(
         Booking.status == "completed"
     ).scalar()
 
+    value = format(completed_rental_value or 0, ".2f")
     return {
         "total_customers": total_customers,
         "total_vehicles": total_vehicles,
@@ -72,5 +73,6 @@ def get_dashboard_stats(
         "active_bookings": active_bookings,
         "completed_bookings": completed_bookings,
         "cancelled_bookings": cancelled_bookings,
-        "total_revenue": total_revenue or 0
+        "completed_rental_value": value,
+        "total_revenue": value,
     }

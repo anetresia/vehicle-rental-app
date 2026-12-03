@@ -63,7 +63,8 @@ def decode_access_token(token: str):
         payload = jwt.decode(
             token,
             settings.JWT_SECRET_KEY,
-            algorithms=[settings.JWT_ALGORITHM]
+            algorithms=[settings.JWT_ALGORITHM],
+            options={"require": ["exp", "sub"]}
         )
 
         return payload
@@ -86,15 +87,17 @@ def get_current_user(
     if payload is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token"
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     user_id = payload.get("sub")
 
-    if user_id is None:
+    if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdecimal() or len(user_id) > 19:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token"
+            detail="Invalid token",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     user = db.query(User).filter(

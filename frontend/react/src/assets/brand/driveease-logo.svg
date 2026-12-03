@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 217 48" role="img" aria-label="DriveEase">
+  <path fill="#111315" d="M9 0h30a9 9 0 0 1 9 9v30a9 9 0 0 1-9 9H9a9 9 0 0 1-9-9V9a9 9 0 0 1 9-9Z"/>
+  <path fill="none" stroke="#C5A572" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" d="M12 32V16h12a8 8 0 0 1 0 16h-5m0-8h16m-5-5 5 5-5 5"/>
+  <text x="60" y="34" fill="#111315" font-family="Inter, Arial, sans-serif" font-size="31" font-weight="750" letter-spacing="-1">DriveEase<tspan fill="#78572B">.</tspan></text>
+</svg>

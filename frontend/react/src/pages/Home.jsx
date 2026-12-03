@@ -1,334 +1,84 @@
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
+import { BrandNav, BrandFooter } from "../components/BrandShell";
+import BrandIcon from "../components/BrandIcon";
+import useApiRead from "../services/useApiRead";
+import hero from "../assets/brand/hero-desktop.jpg";
+import mobileHero from "../assets/brand/hero-mobile.jpg";
+import { VehiclePhoto } from "../components/CustomerShell";
+import confidenceDetail from "../assets/brand/confidence-detail.jpg";
 
-function Home() {
-  const navigate = useNavigate();
+const inventoryParams = { available_only: true, sort: "newest" };
+const benefits = [
+  ["calendar", "Availability by date", "Search for vehicles for your pickup and return dates."],
+  ["quote", "Clear pricing in LKR", "See the daily rate, billed days, and total together."],
+  ["history", "Bookings in one place", "Find your references, rental details, and request status."],
+];
+const steps = [
+  ["car", "Choose your vehicle", "Browse the fleet and filter by your pickup and return dates."],
+  ["quote", "Review your quote", "See the daily rate, billed days, and total in LKR."],
+  ["send", "Send a request", "Track your request in My Bookings while it awaits confirmation."],
+];
 
-  const token = localStorage.getItem("token");
-  const role = localStorage.getItem("role");
-  const userName = localStorage.getItem("userName");
+export default function Home() {
+  const { data, loading, error, reload } = useApiRead("/vehicles", "The fleet could not be loaded.", inventoryParams);
+  const vehicles = data ?? [];
+  const categories = [...new Set(vehicles.map(({ category }) => category).filter(Boolean))];
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("role");
-    localStorage.removeItem("userName");
-
-    navigate("/login");
-  };
-
-  return (
-    <div className="home-page">
-
-      {/* NAVBAR */}
-      <nav className="main-navbar">
-
-        <Link to="/" className="home-brand">
-          <span className="brand-mark">D</span>
-
-          <span className="brand-name">
-            Drive<span>Ease</span>
-          </span>
-        </Link>
-
-        <div className="main-nav-links">
-          <Link to="/" className="active">
-            Home
-          </Link>
-
-          <Link to="/vehicles">
-            Vehicles
-          </Link>
-
-          {token && role === "customer" && (
-            <>
-              <Link to="/my-bookings">
-                My Bookings
-              </Link>
-
-              <Link to="/profile">
-                Profile
-              </Link>
-            </>
-          )}
-
-          {token && role === "admin" && (
-            <Link to="/admin">
-              Dashboard
+  return <div className="de-scope">
+    <BrandNav />
+    <main>
+      <section className="de-hero">
+        <div className="de-container de-hero-grid">
+          <div className="de-hero-copy">
+            <span className="de-kicker">VEHICLE RENTALS</span>
+            <h1>Your journey.<br /><em>Your way.</em></h1>
+            <p>Find a vehicle for your plans. Choose your dates, see your quote in LKR, and request your rental online.</p>
+            <div className="de-actions">
+              <Link className="de-button" to="/vehicles">Explore vehicles <BrandIcon name="upRight" /></Link>
+              <a className="de-button de-secondary" href="#how-it-works">How it works <BrandIcon name="down" /></a>
+            </div>
+          </div>
+          <picture className="de-hero-image">
+            <source media="(max-width: 640px)" srcSet={mobileHero} />
+            <img src={hero} alt="" width="1600" height="1000" fetchPriority="high" />
+          </picture>
+        </div>
+      </section>
+      <section className="de-container de-section" aria-labelledby="featured">
+        <div className="de-section-head"><h2 id="featured">Explore the fleet</h2><Link to="/vehicles">View all vehicles <BrandIcon name="arrow" /></Link></div>
+        {loading && <div className="de-cards" role="status" aria-label="Loading vehicles">{[0, 1, 2].map((key) => <div className="de-skeleton" key={key} />)}</div>}
+        {error && <div className="de-notice de-error" role="alert">{error} <button onClick={reload}>Retry</button></div>}
+        {!loading && !error && !vehicles.length && <p className="de-notice">There are no vehicles listed for booking right now.</p>}
+        {!!vehicles.length && <div className="de-cards">{vehicles.slice(0, 3).map((vehicle) => (
+          <article className="de-card" key={vehicle.id}>
+            <Link to={`/vehicles/${vehicle.id}`}>
+              <VehiclePhoto vehicle={vehicle} decorative />
+              <div className="de-card-copy"><small>{vehicle.category}</small><h3>{vehicle.name}</h3>
+                <p><strong>LKR {vehicle.price_per_day}</strong> / day</p></div>
             </Link>
-          )}
-        </div>
-
-        <div className="navbar-actions">
-
-          {!token ? (
-            <>
-              <Link
-                to="/login"
-                className="navbar-signin"
-              >
-                Sign in
-              </Link>
-
-              <Link
-                to="/register"
-                className="navbar-create"
-              >
-                Get Started
-              </Link>
-            </>
-          ) : (
-            <>
-              <span className="navbar-user">
-                Hi, {userName || "User"}
-              </span>
-
-              <button
-                className="navbar-logout"
-                onClick={handleLogout}
-              >
-                Logout
-              </button>
-            </>
-          )}
-
-        </div>
-
-      </nav>
-
-      {/* HERO */}
-      <section className="home-hero">
-
-        <div className="hero-text">
-
-          <span className="hero-label">
-            VEHICLE RENTAL MADE SIMPLE
-          </span>
-
-          <h1>
-            Find a vehicle
-            <br />
-            that fits your <span>journey.</span>
-          </h1>
-
-          <p>
-            From everyday travel to weekend adventures,
-            discover vehicles that match your plans and
-            book your next ride with ease.
-          </p>
-
-          <div className="hero-actions">
-
-            <Link
-              to="/vehicles"
-              className="hero-main-button"
-            >
-              Explore vehicles
-              <span>→</span>
-            </Link>
-
-            {!token && (
-              <Link
-                to="/register"
-                className="hero-outline-button"
-              >
-                Create an account
-              </Link>
-            )}
-
-          </div>
-
-          <div className="hero-trust">
-
-            <div>
-              <strong>Easy</strong>
-              <span>Vehicle search</span>
-            </div>
-
-            <div>
-              <strong>Flexible</strong>
-              <span>Booking dates</span>
-            </div>
-
-            <div>
-              <strong>Simple</strong>
-              <span>Rental management</span>
-            </div>
-
-          </div>
-
-        </div>
-
-        <div className="hero-showcase">
-
-          <div className="showcase-background">
-            <div className="showcase-circle"></div>
-            <div className="showcase-line"></div>
-          </div>
-
-          <div className="showcase-card">
-
-            <div className="showcase-top">
-              <span>DRIVEEASE</span>
-              <span>01</span>
-            </div>
-
-            <div className="showcase-car">
-              <div className="car-roof"></div>
-              <div className="car-body"></div>
-              <div className="car-window"></div>
-
-              <div className="car-wheel left"></div>
-              <div className="car-wheel right"></div>
-            </div>
-
-            <div className="showcase-bottom">
-              <div>
-                <span>READY FOR THE ROAD?</span>
-                <strong>Choose your ride.</strong>
-              </div>
-
-              <Link to="/vehicles">
-                View →
-              </Link>
-            </div>
-
-          </div>
-
-        </div>
-
+          </article>
+        ))}</div>}
+        {!!categories.length && <div className="de-categories" aria-label="Vehicle categories">{categories.map((category) =>
+          <Link key={category} to={`/vehicles?category=${encodeURIComponent(category)}`}>{category}</Link>
+        )}</div>}
       </section>
-
-      {/* INTRO */}
-      <section className="home-intro">
-
-        <div className="intro-title">
-          <span>HOW IT WORKS</span>
-
-          <h2>
-            A simpler way to plan
-            <br />
-            your next ride.
-          </h2>
+      <section className="de-process" id="how-it-works"><div className="de-container de-section">
+        <h2>How it works</h2>
+        <ol className="de-steps">{steps.map(([icon, title, detail]) => <li key={title}><div className="de-step-icon"><BrandIcon name={icon} /></div><h3>{title}</h3><p>{detail}</p></li>)}</ol>
+      </div></section>
+      <section className="de-container de-section de-benefits">
+        <div className="de-benefit-intro">
+          <h2>Plan with confidence</h2>
+          <img src={confidenceDetail} alt="" width="960" height="448" loading="lazy" />
         </div>
-
-        <p className="intro-description">
-          DriveEase brings vehicle discovery, booking and
-          rental management together in one straightforward
-          experience.
-        </p>
-
+        <ul className="de-benefit-list">{benefits.map(([icon, title, detail]) => (
+          <li key={title}><BrandIcon name={icon} /><div><h3>{title}</h3><p>{detail}</p></div></li>
+        ))}</ul>
       </section>
-
-      {/* STEPS */}
-      <section className="home-steps">
-
-        <div className="step-card">
-
-          <span className="step-number">
-            01
-          </span>
-
-          <h3>Explore</h3>
-
-          <p>
-            Browse the available vehicles and find an option
-            that suits your journey.
-          </p>
-
-          <Link to="/vehicles">
-            Browse vehicles →
-          </Link>
-
-        </div>
-
-        <div className="step-card">
-
-          <span className="step-number">
-            02
-          </span>
-
-          <h3>Choose</h3>
-
-          <p>
-            Select your preferred vehicle and provide the
-            dates you need it.
-          </p>
-
-          <span className="step-link">
-            Select your dates →
-          </span>
-
-        </div>
-
-        <div className="step-card">
-
-          <span className="step-number">
-            03
-          </span>
-
-          <h3>Book</h3>
-
-          <p>
-            Confirm your booking and keep track of your
-            rental through your account.
-          </p>
-
-          <span className="step-link">
-            Manage your rental →
-          </span>
-
-        </div>
-
-      </section>
-
-      {/* CTA */}
-      <section className="home-cta">
-
-        <div>
-          <span>READY TO GO?</span>
-
-          <h2>
-            Your next journey
-            <br />
-            is waiting.
-          </h2>
-        </div>
-
-        <Link
-          to="/vehicles"
-          className="cta-button"
-        >
-          Find a vehicle →
-        </Link>
-
-      </section>
-
-      {/* FOOTER */}
-      <footer className="home-footer">
-
-        <div className="footer-brand">
-
-          <Link to="/" className="home-brand">
-            <span className="brand-mark">D</span>
-
-            <span className="brand-name">
-              Drive<span>Ease</span>
-            </span>
-          </Link>
-
-          <p>
-            Vehicle Rental Management System
-          </p>
-
-        </div>
-
-        <p>
-          © 2026 DriveEase. All rights reserved.
-        </p>
-
-      </footer>
-
-    </div>
-  );
+      <section className="de-final"><div className="de-container de-final-row">
+        <h2>Find a vehicle for your next trip.</h2><Link className="de-button" to="/vehicles">Explore vehicles <BrandIcon name="upRight" /></Link>
+      </div></section>
+    </main>
+    <BrandFooter />
+  </div>;
 }
-
-export default Home;

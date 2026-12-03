@@ -1,692 +1,125 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import api from "../services/api";
+import { money } from "../services/customerFormat";
+import { useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { firstPickupDate } from "../services/rentalDates";
+import { CustomerShell, CustomerHeading, CustomerState, VehiclePhoto, StatusBadge } from "../components/CustomerShell";
+import BrandIcon from "../components/BrandIcon";
+import useApiRead from "../services/useApiRead";
+
+const emptyFilters = {
+  search: "",
+  category: "",
+  brand: "",
+  transmission: "",
+  fuel_type: "",
+  max_price: "",
+  available_only: false,
+  pickup_date: "",
+  return_date: "",
+  sort: "newest",
+};
 
 function Vehicles() {
-  const [vehicles, setVehicles] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [searchParams] = useSearchParams();
+  const category = searchParams.get("category") ?? "";
+  const [filters, setFilters] = useState(() => ({ ...emptyFilters, category }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({ sort: "newest", ...(category && { category }) }));
+  const [page, setPage] = useState(1);
+  const [filterError, setFilterError] = useState("");
+  const [earliestPickup] = useState(firstPickupDate);
+  const params = useMemo(() => ({ ...appliedFilters, page, page_size: 12 }), [appliedFilters, page]);
+  const { data, loading, error, reload } = useApiRead(
+    "/vehicles", "We couldn't load the vehicles right now.", params
+  );
+  const vehicles = data?.items ?? [];
+  const total = data?.total ?? 0;
 
-  const [filters, setFilters] = useState({
-    search: "",
-    category: "",
-    brand: "",
-    transmission: "",
-    fuel_type: "",
-    max_price: "",
-    available_only: false,
-  });
-
-  const getVehicles = async () => {
-    try {
-      setLoading(true);
-      setError("");
-
-      const params = {};
-
-      if (filters.search) {
-        params.search = filters.search;
-      }
-
-      if (filters.category) {
-        params.category = filters.category;
-      }
-
-      if (filters.brand) {
-        params.brand = filters.brand;
-      }
-
-      if (filters.transmission) {
-        params.transmission = filters.transmission;
-      }
-
-      if (filters.fuel_type) {
-        params.fuel_type = filters.fuel_type;
-      }
-
-      if (filters.max_price) {
-        params.max_price = filters.max_price;
-      }
-
-      if (filters.available_only) {
-        params.available_only = true;
-      }
-
-      const response = await api.get("/vehicles", {
-        params,
-      });
-
-      setVehicles(response.data);
-    } catch (error) {
-      console.log(error);
-
-      setError(
-        error.response?.data?.detail ||
-          "We couldn't load the vehicles right now."
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    getVehicles();
-  }, []);
-
-  const handleChange = (e) => {
-    const { name, value, type, checked } = e.target;
-
-    setFilters({
-      ...filters,
+  const handleChange = (event) => {
+    const { name, value, type, checked } = event.target;
+    setFilterError("");
+    setFilters((previous) => ({
+      ...previous,
       [name]: type === "checkbox" ? checked : value,
-    });
+    }));
   };
 
-  const handleSearch = (e) => {
-    e.preventDefault();
-    getVehicles();
+  const handleSearch = (event) => {
+    event.preventDefault();
+    if ((filters.pickup_date || filters.return_date)
+        && (!filters.pickup_date || !filters.return_date || filters.return_date <= filters.pickup_date)) {
+      setFilterError("Choose both dates and select a return date after the pickup date.");
+      return;
+    }
+    setFilterError("");
+    setPage(1);
+    setAppliedFilters(Object.fromEntries(
+      Object.entries(filters).filter(([, value]) => Boolean(value))
+    ));
   };
 
   const clearFilters = () => {
-    setFilters({
-      search: "",
-      category: "",
-      brand: "",
-      transmission: "",
-      fuel_type: "",
-      max_price: "",
-      available_only: false,
-    });
+    setFilters(emptyFilters);
+    setFilterError("");
+    setPage(1);
+    setAppliedFilters({ sort: "newest" });
   };
 
-  const isLoggedIn = localStorage.getItem("token");
+  function field(name, label, extra = {}) {
+    return <label className="dc-field">{label}<input id={`vehicle-${name.replaceAll("_", "-")}`}
+      name={name} value={filters[name]} onChange={handleChange} {...extra} /></label>;
+  }
 
-  return (
-    <div className="vehicles-page">
-
-      {/* ================= NAVBAR ================= */}
-
-      <nav className="vehicles-navbar">
-
-        <Link to="/" className="vehicles-brand">
-          <span className="brand-mark">D</span>
-
-          <span className="brand-name">
-            Drive<span>Ease</span>
-          </span>
-        </Link>
-
-        <div className="vehicles-navigation">
-          <Link to="/">
-            Home
-          </Link>
-
-          <Link
-            to="/vehicles"
-            className="active"
-          >
-            Explore
-          </Link>
-
-          {isLoggedIn && (
-            <Link to="/my-bookings">
-              My Bookings
-            </Link>
-          )}
+  return <CustomerShell>
+    <CustomerHeading label="THE FLEET" title="Find your next drive">
+      Search the fleet or enter your rental dates to check availability.
+    </CustomerHeading>
+    <form className="dc-panel dc-filter" onSubmit={handleSearch} aria-label="Vehicle filters">
+      <div className="dc-filter-grid">
+        {field("search", "Search vehicles", { type: "search", placeholder: "Name or model" })}
+        {field("category", "Category", { placeholder: "Any category" })}
+        {field("pickup_date", "Pickup date", { type: "date", min: earliestPickup })}
+        {field("return_date", "Return date", { type: "date", min: filters.pickup_date || earliestPickup })}
+      </div>
+      <div className="dc-filter-tools">
+        <details><summary>More filters</summary><div className="dc-extra-grid">
+          {field("brand", "Brand")}
+          <label className="dc-field">Transmission<select name="transmission" value={filters.transmission} onChange={handleChange}>
+            <option value="">Any transmission</option><option value="automatic">Automatic</option><option value="manual">Manual</option>
+          </select></label>
+          <label className="dc-field">Fuel type<select name="fuel_type" value={filters.fuel_type} onChange={handleChange}>
+            <option value="">Any fuel type</option>{["petrol","diesel","hybrid","electric"].map((fuel) => <option key={fuel}>{fuel}</option>)}
+          </select></label>
+          {field("max_price", "Max daily price (LKR)", { type: "number", min: 1, step: "any" })}
+          <label className="dc-check"><input type="checkbox" name="available_only" checked={filters.available_only} onChange={handleChange} /> Show available vehicles only</label>
+        </div></details>
+        <label className="dc-field dc-sort">Sort vehicles<select id="vehicle-sort" name="sort" value={filters.sort} onChange={handleChange}>
+          <option value="newest">Newest vehicles</option><option value="price_asc">Price: low to high</option><option value="price_desc">Price: high to low</option>
+        </select></label>
+        <div className="dc-actions"><button type="button" className="dc-quiet" onClick={clearFilters}>Reset filters</button>
+          <button className="de-button" type="submit">Search vehicles <BrandIcon name="arrow" /></button></div>
+      </div>
+      {filterError && <p className="de-notice de-error" role="alert">{filterError}</p>}
+    </form>
+    <div className="dc-results"><h2>Vehicles</h2><p aria-live="polite">{loading ? "Loading vehicles..." : error ? "Results unavailable" : `${total} ${total === 1 ? "vehicle" : "vehicles"} found`}</p></div>
+    {error ? <div className="vehicles-error-box"><CustomerState title="Could not load vehicles" error><p>{error}</p><button className="dc-quiet" onClick={reload}>Retry</button></CustomerState></div>
+      : loading ? <div role="status" aria-label="Loading vehicles" className="dc-card-grid">{[1,2,3].map((id) => <div key={id} className="de-skeleton" />)}</div>
+      : !vehicles.length ? <div className="vehicles-empty-state"><CustomerState title="No vehicles found"><p>Try changing your filters or rental dates.</p><button type="button" className="dc-quiet" onClick={clearFilters}>Reset filters</button></CustomerState></div>
+      : <div className="dc-card-grid">{vehicles.map((vehicle) => <article key={vehicle.id} className="dc-panel dc-vehicle-card">
+        <div className="dc-image-wrap"><VehiclePhoto vehicle={vehicle} /><StatusBadge status={vehicle.is_available && vehicle.status === "available" ? "available" : "unavailable"} /></div>
+        <div className="dc-card-body">
+          <span className="dc-eyebrow">{vehicle.category}</span><h3>{vehicle.name}</h3>
+          <ul className="dc-spec-list"><li>{vehicle.transmission}</li><li>{vehicle.fuel_type}</li><li>{vehicle.seats} seats</li></ul>
+          <div className="dc-card-foot"><p><strong>{money(vehicle.price_per_day)}</strong><small> / day</small></p>
+            <Link className="vehicle-details-link dc-text-link" to={`/vehicles/${vehicle.id}`}
+              state={{ start_date: appliedFilters.pickup_date, end_date: appliedFilters.return_date }}>Explore vehicle <BrandIcon name="arrow" /></Link></div>
         </div>
-
-        <div className="vehicles-nav-action">
-
-          {isLoggedIn ? (
-            <Link
-              to="/profile"
-              className="vehicles-account"
-            >
-              Account
-            </Link>
-          ) : (
-            <Link
-              to="/login"
-              className="vehicles-account"
-            >
-              Sign in
-            </Link>
-          )}
-
-        </div>
-
-      </nav>
-
-
-      {/* ================= PAGE INTRO ================= */}
-
-      <section className="vehicles-intro">
-
-        <div className="vehicles-intro-content">
-
-          <span className="vehicles-eyebrow">
-            EXPLORE THE COLLECTION
-          </span>
-
-          <h1>
-            Choose the ride
-            <br />
-            for your <span>next move.</span>
-          </h1>
-
-          <p>
-            Browse our vehicle collection, compare your
-            options and find a ride that works for your
-            plans.
-          </p>
-
-        </div>
-
-        <div className="vehicles-intro-side">
-
-          <span>
-            {loading
-              ? "CHECKING FLEET"
-              : `${vehicles.length} VEHICLES`}
-          </span>
-
-          <strong>
-            Find your way.
-          </strong>
-
-          <p>
-            Search by vehicle, brand, category or rental
-            price.
-          </p>
-
-        </div>
-
-      </section>
-
-
-      {/* ================= MAIN CONTENT ================= */}
-
-      <main className="vehicles-content">
-
-        {/* ================= FILTER PANEL ================= */}
-
-        <form
-          className="vehicles-filter-panel"
-          onSubmit={handleSearch}
-        >
-
-          <div className="filter-heading">
-
-            <div>
-              <span>REFINE YOUR SEARCH</span>
-              <h2>Find what you need</h2>
-            </div>
-
-            <button
-              type="button"
-              className="filter-reset"
-              onClick={clearFilters}
-            >
-              Reset filters
-            </button>
-
-          </div>
-
-
-          <div className="filter-fields">
-
-            {/* SEARCH */}
-
-            <div className="filter-field filter-search-field">
-
-              <label htmlFor="vehicle-search">
-                Vehicle
-              </label>
-
-              <input
-                id="vehicle-search"
-                type="text"
-                name="search"
-                placeholder="Search by name or model"
-                value={filters.search}
-                onChange={handleChange}
-              />
-
-            </div>
-
-
-            {/* CATEGORY */}
-
-            <div className="filter-field">
-
-              <label htmlFor="vehicle-category">
-                Category
-              </label>
-
-              <input
-                id="vehicle-category"
-                type="text"
-                name="category"
-                placeholder="SUV, Sedan..."
-                value={filters.category}
-                onChange={handleChange}
-              />
-
-            </div>
-
-
-            {/* BRAND */}
-
-            <div className="filter-field">
-
-              <label htmlFor="vehicle-brand">
-                Brand
-              </label>
-
-              <input
-                id="vehicle-brand"
-                type="text"
-                name="brand"
-                placeholder="Toyota, Honda..."
-                value={filters.brand}
-                onChange={handleChange}
-              />
-
-            </div>
-
-
-            {/* TRANSMISSION */}
-
-            <div className="filter-field">
-
-              <label htmlFor="vehicle-transmission">
-                Transmission
-              </label>
-
-              <select
-                id="vehicle-transmission"
-                name="transmission"
-                value={filters.transmission}
-                onChange={handleChange}
-              >
-                <option value="">
-                  Any transmission
-                </option>
-
-                <option value="automatic">
-                  Automatic
-                </option>
-
-                <option value="manual">
-                  Manual
-                </option>
-              </select>
-
-            </div>
-
-
-            {/* FUEL */}
-
-            <div className="filter-field">
-
-              <label htmlFor="vehicle-fuel">
-                Fuel type
-              </label>
-
-              <select
-                id="vehicle-fuel"
-                name="fuel_type"
-                value={filters.fuel_type}
-                onChange={handleChange}
-              >
-                <option value="">
-                  Any fuel
-                </option>
-
-                <option value="petrol">
-                  Petrol
-                </option>
-
-                <option value="diesel">
-                  Diesel
-                </option>
-
-                <option value="hybrid">
-                  Hybrid
-                </option>
-
-                <option value="electric">
-                  Electric
-                </option>
-              </select>
-
-            </div>
-
-
-            {/* PRICE */}
-
-            <div className="filter-field">
-
-              <label htmlFor="vehicle-price">
-                Maximum daily price
-              </label>
-
-              <input
-                id="vehicle-price"
-                type="number"
-                name="max_price"
-                placeholder="Rs. 10,000"
-                min="0"
-                value={filters.max_price}
-                onChange={handleChange}
-              />
-
-            </div>
-
-          </div>
-
-
-          <div className="filter-bottom">
-
-            <label className="available-check">
-
-              <input
-                type="checkbox"
-                name="available_only"
-                checked={filters.available_only}
-                onChange={handleChange}
-              />
-
-              <span className="custom-checkbox"></span>
-
-              <span>
-                Show available vehicles only
-              </span>
-
-            </label>
-
-
-            <button
-              type="submit"
-              className="vehicles-search-button"
-            >
-              Search vehicles
-              <span>→</span>
-            </button>
-
-          </div>
-
-        </form>
-
-
-        {/* ================= RESULTS HEADER ================= */}
-
-        <div className="vehicles-results-heading">
-
-          <div>
-
-            <span>OUR VEHICLES</span>
-
-            <h2>
-              Available for your journey
-            </h2>
-
-          </div>
-
-          <p>
-            {loading
-              ? "Updating the collection..."
-              : `${vehicles.length} ${
-                  vehicles.length === 1
-                    ? "vehicle"
-                    : "vehicles"
-                } available`}
-          </p>
-
-        </div>
-
-
-        {/* ================= ERROR ================= */}
-
-        {error && (
-          <div className="vehicles-error-box">
-
-            <strong>
-              Something went wrong
-            </strong>
-
-            <p>
-              {error}
-            </p>
-
-            <button
-              onClick={getVehicles}
-              type="button"
-            >
-              Try again
-            </button>
-
-          </div>
-        )}
-
-
-        {/* ================= LOADING ================= */}
-
-        {loading && (
-          <div className="vehicles-loading">
-
-            <div className="loading-spinner"></div>
-
-            <h3>
-              Finding your vehicles
-            </h3>
-
-            <p>
-              Please wait while we update the collection.
-            </p>
-
-          </div>
-        )}
-
-
-        {/* ================= EMPTY ================= */}
-
-        {!loading &&
-          !error &&
-          vehicles.length === 0 && (
-            <div className="vehicles-empty-state">
-
-              <div className="empty-icon">
-                —
-              </div>
-
-              <span>
-                NO MATCHES
-              </span>
-
-              <h3>
-                We couldn't find a matching vehicle.
-              </h3>
-
-              <p>
-                Try removing a filter or searching for
-                something different.
-              </p>
-
-              <button
-                type="button"
-                onClick={clearFilters}
-              >
-                Clear all filters
-              </button>
-
-            </div>
-          )}
-
-
-        {/* ================= VEHICLE GRID ================= */}
-
-        {!loading &&
-          !error &&
-          vehicles.length > 0 && (
-
-            <div className="vehicles-grid">
-
-              {vehicles.map((vehicle) => {
-
-                const available =
-                  vehicle.is_available &&
-                  vehicle.status === "available";
-
-                return (
-                  <article
-                    className="vehicle-item-card"
-                    key={vehicle.id}
-                  >
-
-                    {/* IMAGE */}
-
-                    <div className="vehicle-card-image">
-
-                      {vehicle.image ? (
-                        <img
-                          src={vehicle.image}
-                          alt={vehicle.name}
-                        />
-                      ) : (
-                        <div className="vehicle-placeholder">
-
-                          <span>
-                            DRIVEEASE
-                          </span>
-
-                          <div className="placeholder-car">
-                            <div className="placeholder-roof"></div>
-                            <div className="placeholder-body"></div>
-
-                            <div className="placeholder-wheel first"></div>
-                            <div className="placeholder-wheel second"></div>
-                          </div>
-
-                        </div>
-                      )}
-
-
-                      <div
-                        className={`vehicle-availability ${
-                          available
-                            ? "available"
-                            : "unavailable"
-                        }`}
-                      >
-                        <span></span>
-
-                        {available
-                          ? "Available"
-                          : vehicle.status ||
-                            "Unavailable"}
-                      </div>
-
-                    </div>
-
-
-                    {/* CARD BODY */}
-
-                    <div className="vehicle-card-content">
-
-                      <div className="vehicle-card-heading">
-
-                        <div>
-
-                          <span className="vehicle-type">
-                            {vehicle.category}
-                          </span>
-
-                          <h3>
-                            {vehicle.name}
-                          </h3>
-
-                          <p>
-                            {vehicle.brand}{" "}
-                            {vehicle.model}
-                          </p>
-
-                        </div>
-
-                        <div className="vehicle-daily-price">
-
-                          <strong>
-                            Rs. {vehicle.price_per_day}
-                          </strong>
-
-                          <span>
-                            per day
-                          </span>
-
-                        </div>
-
-                      </div>
-
-
-                      {/* SPECS */}
-
-                      <div className="vehicle-details-row">
-
-                        <div>
-                          <span>Transmission</span>
-                          <strong>
-                            {vehicle.transmission}
-                          </strong>
-                        </div>
-
-                        <div>
-                          <span>Fuel</span>
-                          <strong>
-                            {vehicle.fuel_type}
-                          </strong>
-                        </div>
-
-                        <div>
-                          <span>Capacity</span>
-                          <strong>
-                            {vehicle.seats} seats
-                          </strong>
-                        </div>
-
-                      </div>
-
-
-                      {/* FOOTER */}
-
-                      <div className="vehicle-card-footer">
-
-                        <span>
-                          {vehicle.manufacturing_year}
-                        </span>
-
-                        <Link
-                          to={`/vehicles/${vehicle.id}`}
-                          className="vehicle-details-link"
-                        >
-                          Explore vehicle
-                          <span>→</span>
-                        </Link>
-
-                      </div>
-
-                    </div>
-
-                  </article>
-                );
-              })}
-
-            </div>
-          )}
-
-      </main>
-
-    </div>
-  );
+      </article>)}</div>}
+    {data && (data.total_pages > 1 || page > 1) && <nav className="dc-pagination" aria-label="Vehicle result pages">
+      <button className="dc-quiet" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous page</button>
+      <span>Page {page} of {Math.max(data.total_pages, 1)}</span>
+      <button className="dc-quiet" disabled={page >= data.total_pages} onClick={() => setPage(page + 1)}>Next page</button>
+    </nav>}
+  </CustomerShell>;
 }
 
 export default Vehicles;

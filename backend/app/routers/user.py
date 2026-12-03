@@ -1,9 +1,14 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.app.auth.security import get_current_user, require_admin
 from backend.app.database import get_db
+from backend.app.rental import commit_rental_change
 from backend.app.models.user import User
+from backend.app.pagination import Page, PageNumber, PageSize, list_or_page
 from backend.app.schemas.user import UserResponse, UserUpdate
 
 
@@ -42,10 +47,12 @@ def update_my_profile(
         exclude_unset=True
     )
 
+    if any(value is None for value in update_data.values()):
+        raise HTTPException(422, "Profile fields cannot be null")
     for field, value in update_data.items():
         setattr(current_user, field, value)
 
-    db.commit()
+    commit_rental_change(db)
     db.refresh(current_user)
 
     return current_user
@@ -54,19 +61,26 @@ def update_my_profile(
 # =========================
 # ADMIN - GET ALL CUSTOMERS
 # =========================
-@router.get(
-    "/customers",
-    response_model=list[UserResponse]
-)
+@router.get("/customers", response_model=list[UserResponse] | Page[UserResponse])
 def get_all_customers(
     admin: User = Depends(require_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    search: str | None = None,
+    active: bool | None = None,
+    sort: Literal["newest", "name_asc"] = "newest",
+    page: PageNumber = None,
+    page_size: PageSize = None,
 ):
-    customers = db.query(User).filter(
-        User.role == "customer"
-    ).all()
-
-    return customers
+    query = db.query(User).filter(User.role == "customer")
+    if search and (term := search.strip()):
+        pattern = f"%{term}%"
+        query = query.filter(or_(User.full_name.ilike(pattern), User.email.ilike(pattern),
+                                 User.phone.ilike(pattern)))
+    if active is not None:
+        query = query.filter(User.is_active.is_(active))
+    order = ((User.full_name.asc(), User.id.asc()) if sort == "name_asc"
+             else (User.created_at.desc(), User.id.desc()))
+    return list_or_page(query, order, page, page_size)
 
 
 # =========================
@@ -120,7 +134,7 @@ def activate_customer(
 
     customer.is_active = True
 
-    db.commit()
+    commit_rental_change(db)
     db.refresh(customer)
 
     return customer
@@ -151,7 +165,7 @@ def deactivate_customer(
 
     customer.is_active = False
 
-    db.commit()
+    commit_rental_change(db)
     db.refresh(customer)
 
     return customer

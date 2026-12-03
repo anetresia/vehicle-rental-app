@@ -1,5 +1,6 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, Routes, Route, useParams } from "react-router-dom";
 
+import { SignOutProvider } from "./components/SignOutDialog";
 import ProtectedRoute from "./components/ProtectedRoute";
 
 // =========================
@@ -18,22 +19,42 @@ import VehicleDetails from "./pages/VehicleDetails";
 import Profile from "./pages/customer/Profile";
 import MyBookings from "./pages/customer/MyBookings";
 import BookingDetails from "./pages/customer/BookingDetails";
-import BookingForm from "./pages/customer/BookingForm";
 
 // =========================
 // ADMIN PAGES
 // =========================
 import AdminDashboard from "./pages/admin/Dashboard";
 import AdminVehicles from "./pages/admin/Vehicles";
-import AddVehicle from "./pages/admin/AddVehicle";
-import EditVehicle from "./pages/admin/EditVehicle";
 import AdminCustomers from "./pages/admin/Customers";
 import AdminBookings from "./pages/admin/Bookings";
 
 
+function VehicleRoute() {
+  const { id } = useParams();
+  return <VehicleDetails key={id} />;
+}
+
+function BookingDetailsRoute() {
+  const { id } = useParams();
+  return <BookingDetails key={id} />;
+}
+
+function NotFound() {
+  const role = localStorage.getItem("role");
+  const home = role === "admin" ? "/admin" : "/home";
+
+  return (
+    <main>
+      <h1>Page not found</h1>
+      <Link to={home}>Return to home</Link>
+    </main>
+  );
+}
+
 function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={import.meta.env.BASE_URL}>
+      <SignOutProvider>
       <Routes>
 
         {/* =========================
@@ -41,7 +62,7 @@ function App() {
         ========================= */}
 
         {/* App open pannumbothu Login page */}
-        <Route path="/" element={<Login />} />
+        <Route path="/" element={<Home />} />
 
         <Route path="/login" element={<Login />} />
 
@@ -64,18 +85,14 @@ function App() {
         <Route
           path="/vehicles"
           element={
-            <ProtectedRoute>
-              <Vehicles />
-            </ProtectedRoute>
+            <Vehicles />
           }
         />
 
         <Route
           path="/vehicles/:id"
           element={
-            <ProtectedRoute>
-              <VehicleDetails />
-            </ProtectedRoute>
+            <VehicleRoute />
           }
         />
 
@@ -101,17 +118,15 @@ function App() {
           path="/my-bookings/:id"
           element={
             <ProtectedRoute>
-              <BookingDetails />
+              <BookingDetailsRoute />
             </ProtectedRoute>
           }
         />
 
         <Route
-          path="/booking/:vehicleId"
+          path="/booking/:id"
           element={
-            <ProtectedRoute>
-              <BookingForm />
-            </ProtectedRoute>
+            <VehicleRoute />
           }
         />
 
@@ -142,7 +157,7 @@ function App() {
           path="/admin/vehicles/add"
           element={
             <ProtectedRoute adminOnly>
-              <AddVehicle />
+              <Navigate to="/admin/vehicles" replace />
             </ProtectedRoute>
           }
         />
@@ -151,7 +166,7 @@ function App() {
           path="/admin/vehicles/edit/:id"
           element={
             <ProtectedRoute adminOnly>
-              <EditVehicle />
+              <Navigate to="/admin/vehicles" replace />
             </ProtectedRoute>
           }
         />
@@ -174,7 +189,9 @@ function App() {
           }
         />
 
+        <Route path="*" element={<NotFound />} />
       </Routes>
+      </SignOutProvider>
     </BrowserRouter>
   );
 }

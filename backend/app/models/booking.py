@@ -1,6 +1,7 @@
+from decimal import Decimal
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import DateTime, Numeric, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.database import Base
@@ -42,13 +43,13 @@ class Booking(Base):
         nullable=False,
     )
 
-    price_per_day: Mapped[float] = mapped_column(
-        Float,
+    price_per_day: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
         nullable=False,
     )
 
-    total_amount: Mapped[float] = mapped_column(
-        Float,
+    total_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
         nullable=False,
     )
 

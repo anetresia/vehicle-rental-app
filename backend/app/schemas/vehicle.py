@@ -1,6 +1,11 @@
+from decimal import Decimal
+from typing import Literal
 from datetime import datetime
 
 from pydantic import BaseModel, Field
+
+
+VehicleStatus = Literal["available", "rented", "maintenance", "inactive"]
 
 
 class VehicleCreate(BaseModel):
@@ -38,11 +43,11 @@ class VehicleCreate(BaseModel):
         le=100
     )
 
-    price_per_day: float = Field(
-        gt=0
+    price_per_day: Decimal = Field(
+        gt=0, max_digits=14, decimal_places=2
     )
 
-    image: str | None = None
+    image: str | None = Field(default=None, max_length=500)
 
     mileage: float | None = Field(
         default=None,
@@ -55,7 +60,7 @@ class VehicleCreate(BaseModel):
     )
 
     is_available: bool = True
-    status: str = "available"
+    status: VehicleStatus = "available"
 
 
 class VehicleUpdate(BaseModel):
@@ -113,12 +118,12 @@ class VehicleUpdate(BaseModel):
         le=100
     )
 
-    price_per_day: float | None = Field(
+    price_per_day: Decimal | None = Field(
         default=None,
-        gt=0
+        gt=0, max_digits=14, decimal_places=2
     )
 
-    image: str | None = None
+    image: str | None = Field(default=None, max_length=500)
 
     mileage: float | None = Field(
         default=None,
@@ -132,21 +137,20 @@ class VehicleUpdate(BaseModel):
     )
 
     is_available: bool | None = None
-    status: str | None = None
+    status: VehicleStatus | None = None
 
 
-class VehicleResponse(BaseModel):
+class PublicVehicleResponse(BaseModel):
     id: int
     name: str
     brand: str
     model: str
     manufacturing_year: int
-    registration_number: str
     category: str
     transmission: str
     fuel_type: str
     seats: int
-    price_per_day: float
+    price_per_day: Decimal
     image: str | None
     mileage: float | None
     color: str
@@ -157,3 +161,25 @@ class VehicleResponse(BaseModel):
     model_config = {
         "from_attributes": True
     }
+
+class VehicleResponse(PublicVehicleResponse):
+    registration_number: str
+
+
+class VehiclePage(BaseModel):
+    items: list[PublicVehicleResponse]
+    page: int
+    page_size: int
+    total: int
+    total_pages: int
+
+
+class RentalQuote(BaseModel):
+    vehicle_id: int
+    pickup_date: datetime
+    return_date: datetime
+    available: bool
+    number_of_days: int
+    price_per_day: Decimal
+    currency: Literal["LKR"] = "LKR"
+    total_amount: Decimal
